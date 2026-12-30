@@ -1,10 +1,6 @@
 //! CPU Backends: this is bentosmith's implementation of a row major flat cpu vector acting as the tensor.
 //! contains: [CPUBackend], [CPUTensor]
-//! 
-//! NOTE: currently, only 2D operations are supported (transpose flips, and you only have axis 0 and axis 1)
-
 use super::{Backend, Scalar, Ten};
-use num_traits::Float;
 
 /// CPU Tensor: a flat, row major vector that the CPU backend uses to sumulate an actual vector
 ///
@@ -31,72 +27,34 @@ impl Backend for CPUBackend {
         }
     }
 
-    fn reshape<T:Scalar>(shape: &[usize], tensor: &Ten<Self, T>) -> Ten<Self, T> {
-        assert!(Self::num_elements(tensor) == shape.iter().product::<usize>(), "To reshape a tensor, you need to make the shape imply that it has the same number of elements as the tensor, but the tensor has {:?} elements, while the shape implies that the tensor should have {:?} elements", Self::num_elements(tensor), shape.iter().product::<usize>());
-        CPUTensor {data: tensor.data.clone(), shape: shape.to_vec()}
+    fn reshape<T: Scalar>(shape: &[usize], tensor: &Ten<Self, T>) -> Ten<Self, T> {
+        assert!(
+            Self::num_elements(tensor) == shape.iter().product::<usize>(),
+            "To reshape a tensor, you need to make the shape imply that it has the same number of elements as the tensor, but the tensor has {:?} elements, while the shape implies that the tensor should have {:?} elements",
+            Self::num_elements(tensor),
+            shape.iter().product::<usize>()
+        );
+        CPUTensor {
+            data: tensor.data.clone(),
+            shape: shape.to_vec(),
+        }
     }
 
     fn add<T: Scalar>(a: &Ten<Self, T>, b: &Ten<Self, T>) -> Ten<Self, T> {
-        assert!(
-            a.shape == b.shape,
-            "A Tensor of shape {:?} can't be added to another tensor of shape {:?}",
-            a.shape,
-            b.shape
-        );
-        let mut data = vec![T::zero(); Self::num_elements(a)];
-        for i in 0..Self::num_elements(a) {
-            data[i] = a.data[i] + b.data[i]
-        }
-
-        CPUTensor {
-            data,
-            shape: a.shape.clone(),
-        }
+        Self::broadcast_binop(a, b, |a, b| a + b)
     }
 
     fn multiply<T: Scalar>(a: &Ten<Self, T>, b: &Ten<Self, T>) -> Ten<Self, T> {
-        assert!(
-            a.shape == b.shape,
-            "A Tensor of shape {:?} can't be multiplied by another tensor of shape {:?}",
-            a.shape,
-            b.shape
-        );
-        let mut data = vec![T::zero(); Self::num_elements(a)];
-        for i in 0..Self::num_elements(a) {
-            data[i] = a.data[i] * b.data[i]
-        }
-
-        CPUTensor {
-            data,
-            shape: a.shape.clone(),
-        }
+        Self::broadcast_binop(a, b, |a, b| a * b)
     }
 
     fn divide<T: Scalar>(a: &Ten<Self, T>, b: &Ten<Self, T>) -> Ten<Self, T> {
-        assert!(
-            a.shape == b.shape,
-            "A Tensor of shape {:?} can't be multiplied by another tensor of shape {:?}",
-            a.shape,
-            b.shape
-        );
-        let mut data = vec![T::zero(); Self::num_elements(a)];
-        for i in 0..Self::num_elements(a) {
-            data[i] = a.data[i] / b.data[i]
-        }
-
-        CPUTensor {
-            data,
-            shape: a.shape.clone(),
-        }
+        Self::broadcast_binop(a, b, |a, b| a / b)
     }
 
-    fn exp<T: Scalar + Float>(a: &Ten<Self, T>) -> Ten<Self, T> {
-        let mut data = vec![T::zero(); Self::num_elements(a)];
-        for i in 0..Self::num_elements(a) {
-            data[i] = a.data[i].exp()
-        }
+    fn exp<T: Scalar>(a: &Ten<Self, T>) -> Ten<Self, T> {
         CPUTensor {
-            data,
+            data: a.data.iter().map(|&x| x.exp()).collect(),
             shape: a.shape.clone(),
         }
     }
@@ -124,65 +82,64 @@ impl Backend for CPUBackend {
     }
 
     fn matmul<T: Scalar>(a: &Ten<Self, T>, b: &Ten<Self, T>) -> Ten<Self, T> {
+        let (a_rank, b_rank) = (a.shape.len(), b.shape.len());
+
+        let (m, k) = (a.shape[a_rank - 2], a.shape[a_rank - 1]);
+        let (k2, n) = (b.shape[b_rank - 2], b.shape[b_rank - 1]);
+
         assert_eq!(
-            a.shape.len(),
-            2,
-            "matmul expects 2D tensor for a, got {:?}",
-            a.shape
-        );
-        assert_eq!(
-            b.shape.len(),
-            2,
-            "matmul expects 2D tensor for b, got {:?}",
-            b.shape
+            k, k2,
+            "matmul needs the first tensor's columns to equal the second one's rows, but a got {} while b got {}",
+            k, k2
         );
 
-        let (m, k, n) = (a.shape[0], a.shape[1], b.shape[1]);
-        assert_eq!(
-            k, b.shape[0],
-            "matmul inner dimensions mismatch: {} vs {}",
-            k, b.shape[0]
-        );
+        let b_t = Self::transpose(b);
 
-        let mut data = vec![T::zero(); m * n];
+        let a_mats = CPUTensor {
+            data: a.data.chunks_exact(m * k).collect(),
+            shape: a.shape[..a_rank - 2].to_vec(),
+        };
 
-        for (a_row, out_row) in a.data.chunks_exact(k).zip(data.chunks_exact_mut(n)) {
-            for (&a_val, b_row) in a_row.iter().zip(b.data.chunks_exact(n)) {
-                for (out_val, &b_val) in out_row.iter_mut().zip(b_row.iter()) {
-                    *out_val = *out_val + a_val * b_val
+        let b_mats = CPUTensor {
+            data: b_t.data.chunks_exact(n * k).collect(),
+            shape: b_t.shape[..b_rank - 2].to_vec(),
+        };
+
+        let res: CPUTensor<Vec<T>> =
+            Self::broadcast_binop(&a_mats, &b_mats, |a_mat: &[T], b_mat: &[T]| {
+                let mut c = Vec::with_capacity(m * n);
+
+                for a_row in a_mat.chunks_exact(k) {
+                    for b_row in b_mat.chunks_exact(k) {
+                        c.push(
+                            a_row
+                                .iter()
+                                .zip(b_row.iter())
+                                .fold(T::zero(), |acc, (&x, &y)| acc + x * y),
+                        );
+                    }
                 }
-            }
-        }
+                c
+            });
+
+        let mut out_shape = res.shape;
+        out_shape.extend_from_slice(&[m, n]);
 
         CPUTensor {
-            data,
-            shape: vec![m, n],
+            data: res.data.into_iter().flatten().collect(),
+            shape: out_shape,
         }
     }
 
     fn transpose<T: Scalar>(a: &Ten<Self, T>) -> Ten<Self, T> {
-        assert_eq!(
-            a.shape.len(),
-            2,
-            "transpose expects a 2D tensor, not a {:?}D tensor",
-            a.shape.len()
-        );
-        let (rows, cols) = (a.shape[0], a.shape[1]);
-
-        let data = (0..cols)
-            .flat_map(|c| a.data.chunks_exact(cols).map(move |row| row[c]))
-            .collect();
-        CPUTensor {
-            data,
-            shape: vec![cols, rows],
-        }
+        Self::swap_axes(a, a.shape.len() - 2, a.shape.len() - 1)
     }
 
     fn subtract<T: Scalar + std::ops::Neg<Output = T>>(
         a: &Ten<Self, T>,
         b: &Ten<Self, T>,
     ) -> Ten<Self, T> {
-        Self::add(a, &Self::neg(b))
+        Self::broadcast_binop(a, b, |a, b| a - b)
     }
 
     fn num_elements<T: Scalar>(tensor: &Ten<Self, T>) -> usize {
@@ -190,78 +147,11 @@ impl Backend for CPUBackend {
     }
 
     fn max_axis<T: Scalar>(a: &Ten<Self, T>, axis: usize) -> Ten<Self, T> {
-        assert_eq!(a.shape.len(), 2, "max_axis expects a 2D tensor");
-        let (rows, cols) = (a.shape[0], a.shape[1]);
-        assert!(rows > 0 && cols > 0, "max_axis can't take empty dimensions");
-
-        match axis {
-            0 => {
-                let data = (0..cols)
-                    .map(|c| {
-                        a.data
-                            .chunks_exact(cols)
-                            .map(|row| row[c])
-                            .reduce(|acc, x| if x > acc { x } else { acc })
-                            .unwrap()
-                    })
-                    .collect();
-                CPUTensor {
-                    data,
-                    shape: vec![1, cols],
-                }
-            }
-            1 => {
-                let data = a
-                    .data
-                    .chunks_exact(cols)
-                    .map(|row| {
-                        row.iter()
-                            .copied()
-                            .reduce(|acc, x| if x > acc { x } else { acc })
-                            .unwrap()
-                    })
-                    .collect();
-                CPUTensor {
-                    data,
-                    shape: vec![rows, 1],
-                }
-            }
-            _ => panic!("invalid axis {} for 2D tensor", axis),
-        }
+        Self::reduce_axis(a, axis, |acc, x| if acc < x { x } else { acc })
     }
 
     fn sum_axis<T: Scalar>(a: &Ten<Self, T>, axis: usize) -> Ten<Self, T> {
-        assert_eq!(a.shape.len(), 2, "sum_axis expects a 2D tensor");
-        let (rows, cols) = (a.shape[0], a.shape[1]);
-        assert!(rows > 0 && cols > 0, "sum_axis can't take empty dimensions");
-
-        match axis {
-            0 => {
-                let data = (0..cols)
-                    .map(|c| {
-                        a.data
-                            .chunks_exact(cols)
-                            .fold(T::zero(), |acc, row| acc + row[c])
-                    })
-                    .collect();
-                CPUTensor {
-                    data,
-                    shape: vec![1, cols],
-                }
-            }
-            1 => {
-                let data = a
-                    .data
-                    .chunks_exact(cols)
-                    .map(|row| row.iter().fold(T::zero(), |acc, &x| acc + x))
-                    .collect();
-                CPUTensor {
-                    data,
-                    shape: vec![rows, 1],
-                }
-            }
-            _ => panic!("invalid axis {} for 2D tensor", axis),
-        }
+        Self::reduce_axis(a, axis, |acc, x| acc + x)
     }
 
     fn max_zero<T: Scalar>(a: &Ten<Self, T>) -> Ten<Self, T> {
@@ -278,7 +168,189 @@ impl Backend for CPUBackend {
             shape: a.shape.clone(),
         }
     }
-    
+
+    fn swap_axes<T: Scalar>(a: &Ten<Self, T>, a1: usize, a2: usize) -> Ten<Self, T> {
+        let a_dim = a.shape.len();
+        assert!(
+            a1 < a_dim && a2 < a_dim,
+            "axes ({}, {}) are out of bound for a tensor of rank {}",
+            a1,
+            a2,
+            a_dim
+        );
+
+        if a1 == a2 {
+            return a.clone();
+        }
+
+        let mut strides = vec![1; a_dim];
+        for i in (0..a_dim - 1).rev() {
+            strides[i] = strides[i + 1] * a.shape[i + 1];
+        }
+
+        let mut out_shape = a.shape.clone();
+        out_shape.swap(a1, a2);
+        strides.swap(a1, a2);
+
+        let total: usize = out_shape.iter().product();
+        let mut data = Vec::with_capacity(total);
+
+        let mut coords = vec![0; a_dim];
+        let mut a_off = 0;
+
+        for _ in 0..total {
+            data.push(a.data[a_off]);
+            for d in (0..a_dim).rev() {
+                coords[d] += 1;
+                if coords[d] < out_shape[d] {
+                    a_off += strides[d];
+                    break;
+                }
+                coords[d] = 0;
+                a_off -= (out_shape[d] - 1) * strides[d];
+            }
+        }
+
+        CPUTensor {
+            data,
+            shape: out_shape,
+        }
+    }
+
+    fn ln<T: Scalar>(a: &Ten<Self, T>) -> Ten<Self, T> {
+        let data: Vec<_> = a.data.iter().map(|&x| x.ln()).collect();
+        CPUTensor {
+            data,
+            shape: a.shape.clone(),
+        }
+    }
+
+    fn sqrt<T: Scalar>(a: &Ten<Self, T>) -> Ten<Self, T> {
+        let data = a.data.iter().map(|&x| x.sqrt()).collect();
+        CPUTensor {
+            data,
+            shape: a.shape.clone(),
+        }
+    }
+}
+
+impl CPUBackend {
+    fn broadcast_binop<T: Copy, C>(
+        a: &CPUTensor<T>,
+        b: &CPUTensor<T>,
+        op: impl Fn(T, T) -> C,
+    ) -> CPUTensor<C> {
+        if a.shape == b.shape {
+            let data: Vec<_> = a
+                .data
+                .iter()
+                .zip(&b.data)
+                .map(|(&x, &y)| op(x, y))
+                .collect();
+            return CPUTensor {
+                data: data,
+                shape: a.shape.clone(),
+            };
+        }
+
+        let rank = a.shape.len().max(b.shape.len());
+        let (mut out_shape, mut a_strides, mut b_strides) =
+            (vec![1; rank], vec![0; rank], vec![0; rank]);
+        let (mut a_st, mut b_st) = (1, 1);
+
+        for i in (0..rank).rev() {
+            let ad = a
+                .shape
+                .get(a.shape.len().wrapping_sub(rank - i))
+                .copied()
+                .unwrap_or(1);
+            let bd = b
+                .shape
+                .get(b.shape.len().wrapping_sub(rank - i))
+                .copied()
+                .unwrap_or(1);
+            assert!(
+                ad == bd || ad == 1 || bd == 1,
+                "Cannot broadcast {:?} and {:?}",
+                a.shape,
+                b.shape
+            );
+
+            out_shape[i] = ad.max(bd);
+            if ad > 1 {
+                a_strides[i] = a_st;
+                a_st *= ad
+            }
+            if bd > 1 {
+                b_strides[i] = b_st;
+                b_st *= bd
+            }
+        }
+
+        let total: usize = out_shape.iter().product();
+        let mut data = Vec::with_capacity(total);
+        let mut coords = vec![0; rank];
+        let (mut a_off, mut b_off) = (0, 0);
+
+        for _ in 0..total {
+            data.push(op(a.data[a_off], b.data[b_off]));
+            for d in (0..rank).rev() {
+                coords[d] += 1;
+                if coords[d] < out_shape[d] {
+                    a_off += a_strides[d];
+                    b_off += b_strides[d];
+                    break;
+                }
+                coords[d] = 0;
+                a_off -= (out_shape[d] - 1) * a_strides[d];
+                b_off -= (out_shape[d] - 1) * b_strides[d];
+            }
+        }
+
+        CPUTensor {
+            data,
+            shape: out_shape,
+        }
+    }
+
+    fn reduce_axis<T: Scalar>(
+        a: &Ten<Self, T>,
+        axis: usize,
+        op: impl Fn(T, T) -> T,
+    ) -> Ten<Self, T> {
+        let a_dim = a.shape.len();
+        assert!(
+            axis < a_dim,
+            "axis {} out of bounds for tensor of rank {}",
+            axis,
+            a_dim
+        );
+        let axis_len = a.shape[axis];
+        assert!(axis_len > 0, "cannot reduce along empty axis {}", axis);
+
+        let outer: usize = a.shape[..axis].iter().product();
+        let inner: usize = a.shape[axis + 1..].iter().product();
+        let mut data = Vec::with_capacity(outer * inner);
+
+        for o in 0..outer {
+            let base = o * axis_len * inner;
+            for i in 0..inner {
+                let mut acc = a.data[base + i];
+                for k in 1..axis_len {
+                    acc = op(acc, a.data[base + k * inner + i]);
+                }
+                data.push(acc);
+            }
+        }
+
+        let mut out_shape = a.shape.clone();
+        out_shape[axis] = 1;
+
+        CPUTensor {
+            data,
+            shape: out_shape,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -286,46 +358,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_simple_ops() {
-        let b = CPUBackend::from_vec(&[2, 2], &[5.0, 6.0, 7.0, 8.0]);
-        let a = CPUBackend::from_vec(&[2, 2], &[1.0, 2.0, 3.0, 4.0]);
-
-        let c = CPUBackend::matmul(&a, &b);
-        assert!(c.shape == vec![2, 2]);
-        assert!(c.data == vec![19.0, 22.0, 43.0, 50.0]);
-
-        let sum = CPUBackend::add(&a, &b);
-        let diff = CPUBackend::subtract(&a, &b);
-        let product = CPUBackend::multiply(&a, &b);
-        let quotient = CPUBackend::divide(&a, &b);
-        let relu = CPUBackend::max_zero(&a);
-        let a_t = CPUBackend::transpose(&a);
-        assert!(sum.data == vec![6.0, 8.0, 10.0, 12.0]);
-        assert!(diff.data == vec![-4.0, -4.0, -4.0, -4.0]);
-        assert!(product.data == vec![5.0, 12.0, 21.0, 32.0]);
-        assert!(quotient.data == vec![1.0 / 5.0, 2.0 / 6.0, 3.0 / 7.0, 4.0 / 8.0]);
-        assert!(relu.data == vec![1.0, 2.0, 3.0, 4.0]);
-        assert!(a_t.data == vec![1.0, 3.0, 2.0, 4.0]);
+    fn cpu_test_simple_ops() {
+        crate::backend::tests::test_simple_ops::<CPUBackend>();
     }
 
     #[test]
-    fn test_axis_stuff() {
-        let a = CPUBackend::from_vec(&[2, 2], &[1.0, 2.0, 3.0, 4.0]);
-        let max0 = CPUBackend::max_axis(&a, 0);
-        let max1 = CPUBackend::max_axis(&a, 1);
-
-        let sum0 = CPUBackend::sum_axis(&a, 0);
-        let sum1 = CPUBackend::sum_axis(&a, 1);
-
-        assert!(max0.shape == vec![1, 2]);
-        assert!(max1.shape == vec![2, 1]);
-
-        assert!(sum0.shape == vec![1, 2]);
-        assert!(sum1.shape == vec![2, 1]);
-
-        assert!(max1.data == vec![2.0, 4.0]);
-        assert!(max0.data == vec![3.0, 4.0]);
-        assert!(sum1.data == vec![3.0, 7.0]);
-        assert!(sum0.data == vec![4.0, 6.0]);
+    fn cpu_test_axis_stuff() {
+        crate::backend::tests::test_axis_stuff::<CPUBackend>();
     }
 }

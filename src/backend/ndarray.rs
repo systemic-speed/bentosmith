@@ -1,8 +1,7 @@
 //! Ndarray Backends: this is bentosmith's ndarray backend, using an [ArrayD] as the tensor
 //! contains: [NdarrayTensor], [NdarrayBackend]
-//! 
+//!
 //! NOTE: this backend CAN support multidimensional tensors, so if you are planning to use bentosmtih for deep learning, use this backend
-
 
 use super::{Backend, Scalar, Ten};
 use ndarray::{Axis, Ix2, Ix3, IxDyn, prelude::ArrayD, stack};
@@ -29,8 +28,12 @@ impl Backend for NdarrayBackend {
         tensor.iter().cloned().collect()
     }
 
-    fn reshape<T:Scalar>(shape: &[usize], tensor: &Ten<Self, T>) -> Ten<Self, T> {
-        tensor.as_standard_layout().into_owned().into_shape_with_order(IxDyn(shape)).unwrap()
+    fn reshape<T: Scalar>(shape: &[usize], tensor: &Ten<Self, T>) -> Ten<Self, T> {
+        tensor
+            .as_standard_layout()
+            .into_owned()
+            .into_shape_with_order(IxDyn(shape))
+            .unwrap()
     }
 
     fn add<T: Scalar>(a: &Ten<Self, T>, b: &Ten<Self, T>) -> Ten<Self, T> {
@@ -123,7 +126,8 @@ impl Backend for NdarrayBackend {
         let a_3d_bind = a
             .broadcast(IxDyn(&out_shape))
             .expect("Failed to broadcast LHS");
-        let a_3d = a_3d_bind.as_standard_layout()
+        let a_3d = a_3d_bind
+            .as_standard_layout()
             .into_shape_with_order(Ix3(total_batches, m, k))
             .unwrap();
 
@@ -134,7 +138,8 @@ impl Backend for NdarrayBackend {
             .broadcast(IxDyn(&out_shape))
             .expect("Failed to broadcast RHS");
 
-        let b_3d = b_3d_bind.as_standard_layout()
+        let b_3d = b_3d_bind
+            .as_standard_layout()
             .into_shape_with_order(Ix3(total_batches, k, n))
             .unwrap();
 
@@ -164,6 +169,20 @@ impl Backend for NdarrayBackend {
 
     fn neg<T: Scalar + std::ops::Neg<Output = T>>(a: &Ten<Self, T>) -> Ten<Self, T> {
         a.mapv(|x| -x)
+    }
+
+    fn ln<T: Scalar>(a: &Ten<Self, T>) -> Ten<Self, T> {
+        a.mapv(|x| x.ln())
+    }
+
+    fn sqrt<T: Scalar>(a: &Ten<Self, T>) -> Ten<Self, T> {
+        a.mapv(|x| x.sqrt())
+    }
+
+    fn swap_axes<T: Scalar>(a: &Ten<Self, T>, a1: usize, a2: usize) -> Ten<Self, T> {
+        let mut out = a.view();
+        out.swap_axes(a1, a2);
+        out.as_standard_layout().into_owned()
     }
 
     fn transpose<T: Scalar>(a: &Ten<Self, T>) -> Ten<Self, T> {
@@ -203,47 +222,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_simple_ops() {
-        let b = NdarrayBackend::from_vec(&[2, 2], &[5.0, 6.0, 7.0, 8.0]);
-        let a = NdarrayBackend::from_vec(&[2, 2], &[1.0, 2.0, 3.0, 4.0]);
-
-        let c = NdarrayBackend::matmul(&a, &b);
-        assert!(c.shape() == vec![2, 2]);
-        assert!(NdarrayBackend::to_vec(&c) == vec![19.0, 22.0, 43.0, 50.0]);
-
-        let sum = NdarrayBackend::add(&a, &b);
-        let diff = NdarrayBackend::subtract(&a, &b);
-        let product = NdarrayBackend::multiply(&a, &b);
-        let quotient = NdarrayBackend::divide(&a, &b);
-        let relu = NdarrayBackend::max_zero(&a);
-        let a_t = NdarrayBackend::transpose(&a);
-        assert!(NdarrayBackend::to_vec(&sum)== vec![6.0, 8.0, 10.0, 12.0]);
-        assert!(NdarrayBackend::to_vec(&diff) == vec![-4.0, -4.0, -4.0, -4.0]);
-        assert!(NdarrayBackend::to_vec(&product) == vec![5.0, 12.0, 21.0, 32.0]);
-        assert!(NdarrayBackend::to_vec(&quotient) == vec![1.0 / 5.0, 2.0 / 6.0, 3.0 / 7.0, 4.0 / 8.0]);
-        assert!(NdarrayBackend::to_vec(&relu) == vec![1.0, 2.0, 3.0, 4.0]);
-        assert!(NdarrayBackend::to_vec(&a_t) == vec![1.0, 3.0, 2.0, 4.0]);
+    fn cpu_test_simple_ops() {
+        crate::backend::tests::test_simple_ops::<NdarrayBackend>();
     }
 
     #[test]
-    fn test_axis_stuff() {
-        let a = NdarrayBackend::from_vec(&[2, 2], &[1.0, 2.0, 3.0, 4.0]);
-        let max0 = NdarrayBackend::max_axis(&a, 0);
-        let max1 = NdarrayBackend::max_axis(&a, 1);
-
-        let sum0 = NdarrayBackend::sum_axis(&a, 0);
-        let sum1 = NdarrayBackend::sum_axis(&a, 1);
-
-        assert!(max0.shape() == vec![1, 2]);
-        assert!(max1.shape() == vec![2, 1]);
-
-        assert!(sum0.shape() == vec![1, 2]);
-        assert!(sum1.shape() == vec![2, 1]);
-
-        assert!(NdarrayBackend::to_vec(&max1) == vec![2.0, 4.0]);
-        assert!(NdarrayBackend::to_vec(&max0) == vec![3.0, 4.0]);
-        assert!(NdarrayBackend::to_vec(&sum1) == vec![3.0, 7.0]);
-        assert!(NdarrayBackend::to_vec(&sum0) == vec![4.0, 6.0]);
+    fn cpu_test_axis_stuff() {
+        crate::backend::tests::test_axis_stuff::<NdarrayBackend>();
     }
 }
-
