@@ -4,8 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-dfdx = "0.13.0"
-faer = "0.24.4"
 ndarray = "0.17.2"
 num-traits = "0.2.19"
 pyo3 = "0.30.1"

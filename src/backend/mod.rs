@@ -3,9 +3,10 @@
 //! 2. Backend: a trait that defines all backends which bentosmith can run and use, contains basic numerical operators, relu, max_axis, sum_axis and number of elements for a tensor
 //! 3. Ten: a type alias that defines all tensors or tensor like objects associated with a backend (anybody who looks like a tensor and has Clone, Sync and Send)
 
-use num_traits::{Num, NumCast, Float};
+use num_traits::{Float, Num, NumCast};
 
 pub mod cpu;
+pub mod ndarray;
 
 /// Scalar: Defines all numeric classes that bentosmith can use. Uses the traits: [Num], [NumCast], [PartialOrd] and basic thread safety ([Copy] + [Send] + 'static)
 pub trait Scalar: Num + NumCast + PartialOrd + Copy + Send + Sync + 'static {}
@@ -22,7 +23,9 @@ pub trait Backend: Clone + 'static {
     fn from_vec<T: Scalar>(shape: &[usize], data: &[T]) -> Ten<Self, T>;
     /// makes a flat, row major vector (rows are next to each other while columns are split) from a vector
     fn to_vec<T: Scalar>(tensor: &Ten<Self, T>) -> Vec<T>;
-
+    /// reshapes a vector into the given shape (NOTE: the shape should imply that the tensor has the same number of elements as it has now)
+    fn reshape<T: Scalar>(shape: &[usize], tensor: &Ten<Self, T>) -> Ten<Self, T>;
+    
     /// adds 2 tensors together
     fn add<T: Scalar>(a: &Ten<Self, T>, b: &Ten<Self, T>) -> Ten<Self, T>;
     /// multiplies 2 tensors via their elements (element wise multiplication)
@@ -32,7 +35,10 @@ pub trait Backend: Clone + 'static {
     /// divides 2 tensors via their elements (element wise division)
     fn divide<T: Scalar>(a: &Ten<Self, T>, b: &Ten<Self, T>) -> Ten<Self, T>;
     /// subtracts 2 tensors together (a-b = a + (-b))
-    fn subtract<T: Scalar + std::ops::Neg<Output = T>>(a: &Ten<Self, T>, b: &Ten<Self, T>) -> Ten<Self, T> {
+    fn subtract<T: Scalar + std::ops::Neg<Output = T>>(
+        a: &Ten<Self, T>,
+        b: &Ten<Self, T>,
+    ) -> Ten<Self, T> {
         Self::add(a, &Self::neg(b))
     }
     /// does the operation e^(tensor elements), where e is euler's number, approx 2.718
@@ -42,7 +48,7 @@ pub trait Backend: Clone + 'static {
     /// returns the shape of a tensor
     fn shape<T: Scalar>(a: &Ten<Self, T>) -> &[usize];
     /// returns the number of elements in a tensor
-    fn num_elements<T: Scalar>(tensor: &Ten<Self, T>) -> usize{
+    fn num_elements<T: Scalar>(tensor: &Ten<Self, T>) -> usize {
         Self::shape(tensor).iter().product()
     }
 
@@ -56,6 +62,3 @@ pub trait Backend: Clone + 'static {
     /// returns the maximum value on a specific axis, keeping the reduced dimension
     fn max_axis<T: Scalar>(a: &Ten<Self, T>, axis: usize) -> Ten<Self, T>;
 }
-
-
-
