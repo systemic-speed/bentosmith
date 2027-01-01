@@ -248,7 +248,7 @@ impl CPUBackend {
                 .map(|(&x, &y)| op(x, y))
                 .collect();
             return CPUTensor {
-                data: data,
+                data,
                 shape: a.shape.clone(),
             };
         }

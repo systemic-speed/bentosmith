@@ -9,9 +9,8 @@ pub mod cpu;
 pub mod ndarray;
 
 /// Scalar: Defines all numeric classes that bentosmith can use. Uses the traits: [Num], [NumCast], [PartialOrd] and basic thread safety ([Copy] + [Send] + 'static)
-
-pub trait Scalar: Float + NumAssign + Send + Sync + 'static {}
-impl<T: Float + NumAssign + Send + Sync + 'static> Scalar for T {}
+pub trait Scalar: Float + Clone + NumAssign + Send + Sync + 'static {}
+impl<T: Float + Clone + NumAssign + Send + Sync + 'static> Scalar for T {}
 
 type Ten<B, T> = <B as Backend>::Tensor<T>;
 

@@ -4,10 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+auto_ops = "0.3.0"
 ndarray = "0.17.2"
 num-traits = "0.2.19"
 pyo3 = "0.30.1"
-serde = "1.0.230"
+serde = {version = "1.0.230", features = ["derive"]}
 
 [lints.rust]
 missing_docs = "warn"
